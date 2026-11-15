@@ -1,0 +1,60 @@
+# Builds SoundCompas for macOS (Apple Silicon / Intel / Universal) and Windows 10+ (x64 / ARM64)
+# on every push and on manual dispatch. Download the results from the run's "Artifacts" section.
+name: build
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        arch: [x64, ARM64]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch JUCE 8.0.9
+        run: git clone --depth 1 --branch 8.0.9 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+      - name: Configure
+        run: cmake -S . -B build-win -G "Visual Studio 17 2022" -A ${{ matrix.arch }} -DSOUNDCOMPAS_SOURCE_URL=https://github.com/${{ github.repository }}
+      - name: Build
+        run: cmake --build build-win --config Release --parallel
+      - name: Package
+        shell: pwsh
+        run: |
+          $out = "dist/Windows-${{ matrix.arch }}"
+          New-Item -ItemType Directory -Force $out | Out-Null
+          Copy-Item -Recurse build-win/SoundCompas_artefacts/Release/VST3/SoundCompas.vst3 $out/
+          Copy-Item build-win/SoundCompas_artefacts/Release/Standalone/SoundCompas.exe $out/
+          Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md $out/
+      - name: Installer (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup --no-progress -y
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DArch=${{ matrix.arch }} Installer\Windows\SoundCompas.iss
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoundCompas-Windows-${{ matrix.arch }}
+          path: |
+            dist/Windows-${{ matrix.arch }}
+            dist/*.exe
+
+  macos:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch JUCE 8.0.9
+        run: git clone --depth 1 --branch 8.0.9 https://github.com/juce-framework/JUCE.git ThirdParty/JUCE
+      - name: Build (Apple Silicon, Intel, Universal)
+        run: ./build.sh all -DSOUNDCOMPAS_INSTALL_PLUGINS=OFF -DSOUNDCOMPAS_SOURCE_URL=https://github.com/${{ github.repository }}
+      - name: Package
+        run: |
+          mkdir -p dist
+          for c in AppleSilicon Intel Universal; do
+            (cd build/SoundCompas_artefacts/$c && zip -qry ../../../dist/SoundCompas-macOS-$c.zip Standalone VST3 AU)
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: SoundCompas-macOS
+          path: dist/*.zip
