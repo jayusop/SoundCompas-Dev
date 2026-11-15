@@ -39,6 +39,7 @@ Name: "app"; Description: "Standalone application"; Types: full custom
 [Files]
 Source: "{#Src}\SoundCompas.vst3\*"; DestDir: "{commoncf64}\VST3\SoundCompas.vst3"; Components: vst3; Flags: recursesubdirs ignoreversion
 Source: "{#Src}\SoundCompas.exe"; DestDir: "{app}"; Components: app; Flags: ignoreversion
+Source: "{#Src}\SoundFonts\*"; DestDir: "{app}\SoundFonts"; Components: app; Flags: recursesubdirs ignoreversion
 Source: "{#Src}\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\THIRD_PARTY_NOTICES.md"; DestDir: "{app}"; Flags: ignoreversion
 Source: "{#Src}\README.md"; DestDir: "{app}"; Flags: ignoreversion

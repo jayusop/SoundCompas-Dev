@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 // Copyright (C) 2026 the SoundCompas contributors. See LICENSE.
-// Offline renderer: RenderMidi <in.mid> <out.wav> [bank.sf2] [sampleRate]
+// Offline renderer: RenderMidi <in.mid> <out.wav> [bank.sf2] [sampleRate] [realism 0-3] [overlay.sf2 ...]
 // Renders a Standard MIDI File through the SoundCompas engine to a 24-bit WAV.
 // Meta event FF 21 (MIDI port) routes a track to port A-D, as SC-8850 sequences do.
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -15,7 +15,7 @@ using namespace sc;
 int main (int argc, char** argv)
 {
     if (argc < 3) { std::printf ("usage: RenderMidi <in.mid> <out.wav> [bank.sf2] [sampleRate]\n"); return 1; }
-    const double sr = argc > 4 ? std::atof (argv[4]) : 48000.0;
+    const double sr = argc > 4 && std::atof (argv[4]) > 0 ? std::atof (argv[4]) : 48000.0;
 
     juce::File inFile (juce::String::fromUTF8 (argv[1]));
     juce::FileInputStream in (inFile);
@@ -40,17 +40,25 @@ int main (int argc, char** argv)
     std::stable_sort (evs.begin(), evs.end(), [] (const Ev& a, const Ev& b) { return a.t < b.t; });
 
     std::shared_ptr<SoundBank> bank;
-    if (argc > 3)
+    if (argc > 3 && juce::String (argv[3]) != "-") // "-" = the built-in bank
     {
         juce::String err;
         bank = SoundBank::loadSF2 (juce::File (juce::String::fromUTF8 (argv[3])), err);
         if (! bank) { std::printf ("bank error: %s\n", err.toRawUTF8()); return 1; }
     }
     else bank = makeBuiltinBank();
+    for (int a = 6; a < argc; ++a)
+    {
+        juce::String err;
+        auto ov = SoundBank::loadSF2 (juce::File (juce::String::fromUTF8 (argv[a])), err);
+        if (! ov) { std::printf ("overlay error: %s\n", err.toRawUTF8()); return 1; }
+        std::printf ("overlay '%s': %d preset(s)\n", argv[a], bank->addOverlay (*ov));
+    }
 
     Synth syn;
     syn.prepare (sr, 512);
     syn.setBank (bank.get());
+    if (argc > 5) syn.setRealism (std::atoi (argv[5]));
     const uint8_t reset[] = { 0xF0, 0x41, 0x10, 0x42, 0x12, 0x40, 0x00, 0x7F, 0x00, 0x41, 0xF7 };
     syn.midi (reset, (int) sizeof (reset), 0);
 

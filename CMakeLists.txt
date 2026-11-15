@@ -25,6 +25,12 @@ if(APPLE OR CMAKE_HOST_APPLE)
 endif()
 
 if(CMAKE_GENERATOR STREQUAL "Xcode")
+    # Xcode's "Clean Build Folder" refuses to delete folders it did not create ("Could not delete ... because
+    # it was not created by the build system"). Mark CMake's intermediate and output folders as deletable.
+    foreach(_dir "${CMAKE_BINARY_DIR}/build" "${CMAKE_BINARY_DIR}/SoundCompas_artefacts")
+        file(MAKE_DIRECTORY "${_dir}")
+        execute_process(COMMAND xattr -w com.apple.xcode.CreatedByBuildSystem true "${_dir}" ERROR_QUIET)
+    endforeach()
     set(CMAKE_CONFIGURATION_TYPES "Debug;AppleSilicon;Intel;Universal" CACHE STRING "Build configurations" FORCE)
     set(CMAKE_OSX_ARCHITECTURES "" CACHE STRING "Set per configuration" FORCE)
     set("CMAKE_XCODE_ATTRIBUTE_ARCHS[variant=Debug]" "${SC_HOST_ARCH}")
@@ -97,7 +103,6 @@ target_compile_definitions(sc_settings INTERFACE
     JUCE_USE_CURL=0
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_REPORT_APP_USAGE=0
-    JUCE_DISPLAY_SPLASH_SCREEN=0
     SOUNDCOMPAS_SOURCE_URL="${SOUNDCOMPAS_SOURCE_URL}")
 if(MSVC)
     target_compile_options(sc_settings INTERFACE /utf-8 /W3 /wd4244 /wd4305 /wd4267 $<$<NOT:$<CONFIG:Debug>>:/O2 /Ob2 /GL /fp:fast>)
@@ -105,7 +110,7 @@ if(MSVC)
 else()
     target_compile_options(sc_settings INTERFACE $<$<CONFIG:Release,AppleSilicon,Intel,Universal>:-O3 -flto>)
     if(APPLE)
-        target_link_options(sc_settings INTERFACE $<$<CONFIG:Release,AppleSilicon,Intel,Universal>:-flto -Wl,-weak_reference_mismatches,weak>)
+        target_link_options(sc_settings INTERFACE $<$<CONFIG:Release,AppleSilicon,Intel,Universal>:-flto -Wl,-weak_reference_mismatches,weak -Wl,-x -Wl,-dead_strip>)
     endif()
 endif()
 
@@ -165,10 +170,11 @@ target_link_libraries(SoundCompas
 if(APPLE)
     # JUCE compiles empty ARA/LV2 units when those formats are off -> libtool "has no symbols" warnings.
     set_target_properties(SoundCompas PROPERTIES XCODE_ATTRIBUTE_OTHER_LIBTOOLFLAGS "-no_warning_for_no_symbols")
-    # JUCE's GUI module uses Metal APIs deprecated in macOS 27: silence that single JUCE file only.
+    # JUCE's GUI module uses Metal APIs deprecated in macOS 27 and switches over NSEventType without the
+    # newer cases: silence those two diagnostics for that single JUCE file only (our sources keep every warning).
     set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/ThirdParty/JUCE/modules/juce_gui_basics/juce_gui_basics.mm"
         TARGET_DIRECTORY SoundCompas
-        PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations")
+        PROPERTIES COMPILE_OPTIONS "-Wno-deprecated-declarations;-Wno-switch-enum")
 endif()
 
 # Licence files into every bundle; the icon into the VST3 / AU bundles too (Finder + DAW browsers)
@@ -187,9 +193,20 @@ foreach(fmt ${SC_FORMATS})
                 "$<TARGET_BUNDLE_CONTENT_DIR:SoundCompas_${fmt}>/Resources/SoundCompas.icns"
             COMMAND /usr/libexec/PlistBuddy -c "Delete :CFBundleIconFile" "$<TARGET_BUNDLE_CONTENT_DIR:SoundCompas_${fmt}>/Info.plist" || true
             COMMAND /usr/libexec/PlistBuddy -c "Add :CFBundleIconFile string SoundCompas" "$<TARGET_BUNDLE_CONTENT_DIR:SoundCompas_${fmt}>/Info.plist"
+            COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${CMAKE_CURRENT_SOURCE_DIR}/Resources/SoundFonts"
+                "$<TARGET_BUNDLE_CONTENT_DIR:SoundCompas_${fmt}>/Resources/SoundFonts"
             VERBATIM)
     endif()
 endforeach()
+
+# Windows: the default bank next to the standalone .exe (the VST3 gets it in Contents/Resources below)
+if(WIN32 AND TARGET SoundCompas_Standalone)
+    add_custom_command(TARGET SoundCompas_Standalone POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Resources/SoundFonts"
+                "$<TARGET_FILE_DIR:SoundCompas_Standalone>/SoundFonts"
+        VERBATIM)
+endif()
 
 if(WIN32 AND TARGET SoundCompas_VST3)
     # A VST3 bundle folder icon for Explorer (desktop.ini + PlugIn.ico, as the VST3 SDK recommends)
@@ -202,6 +219,8 @@ if(WIN32 AND TARGET SoundCompas_VST3)
         COMMAND ${CMAKE_COMMAND} -E copy_if_different "${CMAKE_CURRENT_SOURCE_DIR}/LICENSE"
                 "${CMAKE_CURRENT_SOURCE_DIR}/THIRD_PARTY_NOTICES.md"
                 "$<TARGET_BUNDLE_DIR:SoundCompas_VST3>/Contents/Resources/"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/Resources/SoundFonts"
+                "$<TARGET_BUNDLE_DIR:SoundCompas_VST3>/Contents/Resources/SoundFonts"
         VERBATIM)
 endif()
 
@@ -257,7 +276,12 @@ function(sc_apply_xcode_archs)
         if(type STREQUAL "INTERFACE_LIBRARY")
             continue()
         endif()
+        # Archive used to strip the installed binary after it had been signed ("changes being made to the
+        # file will invalidate the code signature"). Local symbols are stripped by the linker instead (-x,
+        # see sc_settings), before signing, so the post-install strip step is turned off.
         set_target_properties(${t} PROPERTIES
+            XCODE_ATTRIBUTE_STRIP_INSTALLED_PRODUCT       "NO"
+            XCODE_ATTRIBUTE_COPY_PHASE_STRIP              "NO"
             "XCODE_ATTRIBUTE_ARCHS[variant=Debug]"        "${SC_HOST_ARCH}"
             "XCODE_ATTRIBUTE_ARCHS[variant=AppleSilicon]" "arm64"
             "XCODE_ATTRIBUTE_ARCHS[variant=Intel]"        "x86_64"

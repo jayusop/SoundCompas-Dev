@@ -21,7 +21,7 @@ struct UiState
     int lcdColour = 0;
     bool power = true;
     double bootStart = -1.0e9; // ms
-    juce::String bankName, bankStatus, smfName;
+    juce::String bankName, bankStatus, smfName, overlay;
     bool smfPlaying = false;
     double smfPos = 0, smfLen = 0;
     float meter[sc::kNumParts] {};

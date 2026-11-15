@@ -38,7 +38,10 @@ file(MAKE_DIRECTORY "${dir}")
 # "unable to create directory". A scheme pre-build action removes dangling links first.
 get_filename_component(projdir "${container}" DIRECTORY)
 set(artefacts "${projdir}/SoundCompas_artefacts")
-set(prescript "find &quot;${artefacts}&quot; -maxdepth 4 -type l ! -exec test -e {} \\; -print -delete 2&gt;/dev/null; exit 0")
+# It also re-marks CMake's build folders as created by the Xcode build system before every build, so that
+# "Product > Clean Build Folder" may delete them (Xcode refuses otherwise, even after they are re-created).
+set(symroot "${projdir}/build")
+set(prescript "find &quot;${artefacts}&quot; -maxdepth 4 -type l ! -exec test -e {} \\; -print -delete 2&gt;/dev/null; mkdir -p &quot;${symroot}&quot; &quot;${artefacts}&quot;; xattr -w com.apple.xcode.CreatedByBuildSystem true &quot;${symroot}&quot; &quot;${artefacts}&quot; 2&gt;/dev/null; exit 0")
 
 foreach(entry "Apple Silicon|AppleSilicon" "Intel|Intel" "Universal|Universal" "Debug|Debug")
     string(REPLACE "|" ";" parts "${entry}")
@@ -49,7 +52,7 @@ foreach(entry "Apple Silicon|AppleSilicon" "Intel|Intel" "Universal|Universal" "
    <BuildAction parallelizeBuildables = \"YES\" buildImplicitDependencies = \"YES\">
       <PreActions>
          <ExecutionAction ActionType = \"Xcode.IDEStandardExecutionActionsCore.ExecutionActionType.ShellScriptAction\">
-            <ActionContent title = \"Remove stale archive links\" scriptText = \"${prescript}\" shellToInvoke = \"/bin/sh\">
+            <ActionContent title = \"Prepare build folders\" scriptText = \"${prescript}\" shellToInvoke = \"/bin/sh\">
             </ActionContent>
          </ExecutionAction>
       </PreActions>

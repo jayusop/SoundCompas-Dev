@@ -109,6 +109,7 @@ static void resamplingTest()
         auto bank = makeSineBank (c.fSrc, 44100.0);
         Synth syn;
         syn.prepare (sr, 512);
+        syn.setRealism (0); // the plain sampler model, measured against RSE
         syn.setBank (bank.get());
         const int frames = 48000;
         const auto ours = renderSynthNote (syn, c.key, frames);
@@ -319,6 +320,7 @@ static void clickTest()
     Synth s;
     s.prepare (sr, 512);
     s.setBank (bank.get());
+    s.setRealism (0);
     s.setPolyphony (16);
     send3 (s, 0xB0, 91, 0);
     send3 (s, 0xB0, 93, 0);
@@ -349,12 +351,171 @@ static void clickTest()
     CHECK (ratio <= 1.0);
 }
 
+// ---------------------------------------------------------------------------------------------------
+static double toneCents (const std::vector<float>& y, double f, double sr, int skip, int len)
+{
+    // finds the frequency of a pure tone to ~0.05 cent (DFT peak search around f)
+    double best = 0, bestC = 0;
+    for (double c = -12.0; c <= 12.0; c += 0.05)
+    {
+        const double w = 2.0 * M_PI * f * std::pow (2.0, c / 1200.0) / sr;
+        double re = 0, im = 0;
+        for (int i = 0; i < len; ++i)
+        {
+            const double win = 0.5 - 0.5 * std::cos (2.0 * M_PI * i / len);
+            re += y[(size_t) (skip + i)] * win * std::cos (w * i); im += y[(size_t) (skip + i)] * win * std::sin (w * i);
+        }
+        if (re * re + im * im > best) { best = re * re + im * im; bestC = c; }
+    }
+    return bestC;
+}
+
+static double rmsDb (const std::vector<float>& y, size_t a, size_t b)
+{
+    double e = 0;
+    for (size_t i = a; i < b; ++i) e += (double) y[i] * y[i];
+    return 10.0 * std::log10 (e / (double) (b - a) + 1e-30);
+}
+
+static void realismTest()
+{
+    std::printf ("== 6. Realism (humanize, velocity brightness, damper resonance) ==\n");
+    const double sr = 48000.0;
+
+    // a) humanize: repeated notes are a little different, but stay within a few cents
+    {
+        auto bank = makeSineBank (1000.0, 44100.0);
+        Synth s;
+        s.prepare (sr, 512);
+        s.setBank (bank.get());
+        s.setRealism (2);
+        double lo = 1e9, hi = -1e9;
+        for (int k = 0; k < 8; ++k)
+        {
+            const auto y = renderSynthNote (s, 60, 24000);
+            const double c = toneCents (y, 1000.0, sr, 2400, 16384);
+            lo = std::min (lo, c); hi = std::max (hi, c);
+        }
+        std::printf ("  humanize: 8 repeated notes span %.2f cents (%+.2f .. %+.2f)\n", hi - lo, lo, hi);
+        CHECK (hi - lo > 0.2 && hi - lo < 3.0 && std::abs (lo) < 2.0 && std::abs (hi) < 2.0);
+        s.setRealism (0);
+        lo = 1e9; hi = -1e9;
+        for (int k = 0; k < 4; ++k)
+        {
+            const auto y = renderSynthNote (s, 60, 24000);
+            const double c = toneCents (y, 1000.0, sr, 2400, 16384);
+            lo = std::min (lo, c); hi = std::max (hi, c);
+        }
+        std::printf ("  realism OFF: repeated notes span %.2f cents\n", hi - lo);
+        CHECK (hi - lo < 0.06);
+    }
+
+    // b) velocity brightness: an 8 kHz partial of a soft note is damped, a hard note stays open
+    {
+        auto bank = makeSineBank (8000.0, 44100.0);
+        auto level = [&] (int realism, int vel)
+        {
+            Synth s;
+            s.prepare (sr, 512);
+            s.setBank (bank.get());
+            s.setRealism (realism);
+            send3 (s, 0xB0, 91, 0); send3 (s, 0xB0, 93, 0);
+            send3 (s, 0x90, 60, vel);
+            std::vector<float> L (24000), R (24000);
+            s.render (L.data(), R.data(), 24000);
+            return rmsDb (L, 4800, 24000);
+        };
+        const double soft = level (2, 30) - level (0, 30), hard = level (2, 127) - level (0, 127);
+        std::printf ("  velocity brightness at 8 kHz: vel 30 %+.1f dB, vel 127 %+.1f dB (vs realism OFF)\n", soft, hard);
+        CHECK (soft < -3.0 && std::abs (hard) < 1.0);
+    }
+
+    // c) damper resonance: a piano-like tone, pedal down vs up
+    {
+        DamperResonance res;
+        res.prepare ((float) sr);
+        bool keys[128] {};
+        auto run = [&] (float pedal, double& during, double& tail)
+        {
+            res.reset();
+            const int n = (int) sr * 3;
+            std::vector<float> in ((size_t) n, 0.0f), L ((size_t) n, 0.0f), R ((size_t) n, 0.0f);
+            for (int i = 0; i < (int) sr; ++i) // C major triad, 1 s, decaying harmonics
+                for (double f0 : { 261.63, 329.63, 392.0 })
+                    for (int h = 1; h <= 8; ++h)
+                        in[(size_t) i] += (float) (0.08 / h * std::exp (-i / sr * (1.5 + h)) * std::sin (2 * M_PI * f0 * h * i / sr));
+            for (int off = 0; off < n; off += 32) res.process (in.data() + off, L.data() + off, R.data() + off, 32, pedal, keys, 1.0f);
+            during = rmsDb (L, 4800, (size_t) sr) - rmsDb (in, 4800, (size_t) sr);
+            tail = rmsDb (L, (size_t) (sr * 1.3), (size_t) (sr * 2.0)) - rmsDb (in, 4800, (size_t) sr);
+        };
+        double dDown, tDown, dUp, tUp;
+        run (1.0f, dDown, tDown);
+        run (0.0f, dUp, tUp);
+        std::printf ("  damper resonance, pedal down: %+.1f dB during, tail %+.1f dB; pedal up: %+.1f dB, tail %+.1f dB\n", dDown, tDown, dUp, tUp);
+        CHECK (dDown > -32.0 && dDown < -12.0);   // audible bloom, well below the direct sound
+        CHECK (tDown > tUp + 20.0);               // the dampers stop the strings
+    }
+
+    // d) the full engine with realism on: piano, pedal, chords - finite, no runaway
+    {
+        auto builtin = makeBuiltinBank();
+        Synth s;
+        s.prepare (sr, 512);
+        s.setBank (builtin.get());
+        s.setRealism (3);
+        send3 (s, 0xB0, 64, 127);
+        std::vector<float> L (512), R (512);
+        double peak = 0;
+        bool nan = false;
+        const auto t0 = std::chrono::steady_clock::now();
+        for (int b = 0; b < 940; ++b) // 10 s
+        {
+            if (b % 47 == 0) for (int k : { 36, 48, 55, 60, 64, 67, 72 }) send3 (s, 0x90, k + (b / 47) % 5, 60 + (b % 60));
+            if (b % 47 == 30) for (int k = 30; k < 90; ++k) send3 (s, 0x80, k, 0);
+            if (b == 600) send3 (s, 0xB0, 64, 0);
+            s.render (L.data(), R.data(), 512);
+            for (int i = 0; i < 512; ++i)
+            {
+                if (! std::isfinite (L[(size_t) i]) || ! std::isfinite (R[(size_t) i])) nan = true;
+                peak = std::max (peak, (double) std::abs (L[(size_t) i]));
+            }
+        }
+        const double sec = std::chrono::duration<double> (std::chrono::steady_clock::now() - t0).count();
+        std::printf ("  piano + pedal, realism RICH: peak %.3f, nan %s, %.0f x realtime\n", peak, nan ? "YES" : "no", 10.0 / sec);
+        CHECK (! nan && peak < 1.0);
+    }
+}
+
+static void overlayTest()
+{
+    std::printf ("== 7. Overlay banks ==\n");
+    auto base = makeBuiltinBank();
+    auto ov = makeSineBank (1000.0, 44100.0);
+    const auto* before = base->find (0, 0);
+    const size_t presets = base->presets.size(), frames = base->numSampleFrames();
+    const int taken = base->addOverlay (*ov);
+    const auto* after = base->find (0, 0);
+    std::printf ("  overlay took %d preset(s); program 0 '%s' -> '%s', other programs kept: %s\n", taken,
+                 before ? "built-in" : "-", after ? after->name.c_str() : "-", base->find (0, 40) ? "yes" : "NO");
+    CHECK (taken == 1 && after != nullptr && base->presets.size() == presets && base->find (0, 40) != nullptr);
+    CHECK (base->numSampleFrames() == frames + ov->numSampleFrames());
+    // the overlay's program 0 now plays the 1 kHz sine
+    Synth s;
+    s.prepare (48000.0, 512);
+    s.setRealism (0);
+    s.setBank (base.get());
+    const auto y = renderSynthNote (s, 60, 24000);
+    CHECK (std::abs (toneCents (y, 1000.0, 48000.0, 2400, 16384)) < 0.1);
+}
+
 int main (int argc, char** argv)
 {
     resamplingTest();
     midiImplementationTest();
     reverbTest();
     clickTest();
+    realismTest();
+    overlayTest();
     auto builtin = makeBuiltinBank();
     std::printf ("built-in bank: %zu presets, %zu samples\n", builtin->presets.size(), builtin->samples.size());
     renderSanity (*builtin, "built-in bank", true);

@@ -75,6 +75,7 @@ public:
         Modulator mods[kMaxRegionMods];
         int numMods = 0;
         const Sample* sample = nullptr;
+        bool velLayered = false;        // the zone covers only part of the velocity range (velocity layers)
     };
 
     /** Preset lookup (bank 0..128, program 0..127). nullptr when absent. O(1). */
@@ -102,11 +103,20 @@ public:
     std::vector<Instrument> instruments;
     std::vector<Preset> presets;
 
+    /** Merges an overlay bank (e.g. a dedicated piano SoundFont): its presets replace the presets with the same
+        bank / program here, everything else stays. Returns the number of presets taken over. Not real-time safe:
+        call before the bank is handed to the synth. */
+    int addOverlay (const SoundBank& overlay);
+    std::vector<std::string> overlayNames;
+
     /** Builds the (bank, program) lookup table. Call after presets are filled. */
     void buildIndex();
 
     /** Padding (zero frames) appended after the sample pool so interpolators may read ahead. */
     static constexpr int kGuard = 64;
+
+    /** Rough loudness of a preset at full velocity (dB, keys 48 / 60 / 72): used to level-match overlays. */
+    double loudnessDb (const Preset& p) const;
 
 private:
     std::vector<int> index;

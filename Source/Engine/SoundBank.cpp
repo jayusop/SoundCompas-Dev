@@ -336,6 +336,15 @@ int SoundBank::collect (const Preset& pr, int key, int vel, Region* out, int max
             Region& r = out[count++];
             r.sample = &smp;
             r.setMask = 0;
+            {
+                auto layered = [] (const Zone& z, const Zone* g)
+                {
+                    int vl = z.velLo, vh = z.velHi;
+                    if (g && ! z.isSet (G_VelRange) && g->isSet (G_VelRange)) { vl = g->velLo; vh = g->velHi; }
+                    return vl > 0 || vh < 127;
+                };
+                r.velLayered = layered (iz, iglob) || layered (pz, pglob);
+            }
             for (int g = 0; g < kNumGens; ++g)
             {
                 int v = defaultGen (g);
@@ -378,5 +387,116 @@ int SoundBank::collect (const Preset& pr, int key, int vel, Region* out, int max
         }
     }
     return count;
+}
+double SoundBank::loudnessDb (const Preset& p) const
+{
+    double sum = 0;
+    int keys = 0;
+    for (int key : { 48, 60, 72 })
+    {
+        Region r[32];
+        const int n = collect (p, key, 127, r, 32);
+        if (n <= 0) continue;
+        double pw = 0;
+        for (int i = 0; i < n; ++i)
+        {
+            const auto& s = *r[i].sample;
+            const uint32_t len = std::min<uint32_t> (s.end - s.start, std::max<uint32_t> (1, s.rate / 2));
+            double e = 0;
+            for (uint32_t k = 0; k < len; ++k) { const double v = samples16[s.start + k] / 32768.0; e += v * v; }
+            // same 0.4 dB attenuation scaling as the voice
+            pw += e / len * std::pow (10.0, -0.4 * r[i].gen[G_InitialAttenuation] / 100.0);
+        }
+        sum += 10.0 * std::log10 (pw + 1e-20);
+        ++keys;
+    }
+    return keys > 0 ? sum / keys : -200.0;
+}
+
+int SoundBank::addOverlay (const SoundBank& ov)
+{
+    if (ov.presets.empty() || ov.samples16.empty()) return 0;
+
+    // loudness of the presets that are about to be replaced
+    std::vector<double> oldLoud;
+    for (const auto& p : ov.presets)
+    {
+        const auto* old = find (p.bank, p.program);
+        oldLoud.push_back (old ? loudnessDb (*old) : 1.0e9);
+    }
+
+    // ---- sample pool: overlay frames appended after ours (both keep their guard padding) ----
+    const auto frameOffset = (uint32_t) samples16.size();
+    const bool want24 = ! samples24.empty() || ! ov.samples24.empty();
+    if (want24)
+    {
+        if (samples24.empty())
+        {
+            samples24.resize (samples16.size());
+            for (size_t i = 0; i < samples16.size(); ++i) samples24[i] = (float) samples16[i] * (1.0f / 32768.0f);
+        }
+        const size_t base = samples24.size();
+        samples24.resize (base + ov.samples16.size());
+        if (! ov.samples24.empty()) std::copy (ov.samples24.begin(), ov.samples24.end(), samples24.begin() + (std::ptrdiff_t) base);
+        else for (size_t i = 0; i < ov.samples16.size(); ++i) samples24[base + i] = (float) ov.samples16[i] * (1.0f / 32768.0f);
+    }
+    samples16.insert (samples16.end(), ov.samples16.begin(), ov.samples16.end());
+
+    const int sampleOffset = (int) samples.size();
+    for (auto s : ov.samples)
+    {
+        s.start += frameOffset; s.end += frameOffset; s.loopStart += frameOffset; s.loopEnd += frameOffset;
+        samples.push_back (std::move (s));
+    }
+    const int instOffset = (int) instruments.size();
+    for (auto inst : ov.instruments)
+    {
+        // A multi-layer instrument (e.g. a piano with 16 recorded dynamics) already carries its dynamics in
+        // the samples; the full SF2 default velocity curve on top would make pp far too quiet. Halve it,
+        // unless the instrument defines its own velocity -> attenuation modulator.
+        std::vector<std::pair<int, int>> layers;
+        bool ownVelMod = false;
+        for (const auto& z : inst.zones)
+        {
+            if ((z.velLo > 0 || z.velHi < 127) && std::find (layers.begin(), layers.end(), std::make_pair (z.velLo, z.velHi)) == layers.end())
+                layers.emplace_back (z.velLo, z.velHi);
+            for (const auto& m : z.mods) if (m.dest == G_InitialAttenuation && (m.src & 0xFF) == 2) ownVelMod = true;
+        }
+        for (const auto& m : inst.global.mods) if (m.dest == G_InitialAttenuation && (m.src & 0xFF) == 2) ownVelMod = true;
+        if (layers.size() >= 4 && ! ownVelMod)
+        {
+            inst.hasGlobal = true;
+            inst.global.mods.push_back ({ 0x0502, G_InitialAttenuation, 0, 0, 480 });
+        }
+        for (auto& z : inst.zones) if (z.link >= 0) z.link += sampleOffset;
+        instruments.push_back (std::move (inst));
+    }
+
+    // ---- presets: the overlay wins on the same bank / program ----
+    int taken = 0;
+    for (auto p : ov.presets)
+    {
+        for (auto& z : p.zones) if (z.link >= 0) z.link += instOffset;
+        presets.erase (std::remove_if (presets.begin(), presets.end(),
+                                       [&] (const Preset& q) { return q.bank == p.bank && q.program == p.program; }),
+                       presets.end());
+        presets.push_back (std::move (p));
+        ++taken;
+    }
+    overlayNames.push_back (ov.name);
+    buildIndex();
+
+    // level-match each overlay preset to the preset it replaced (preset-level attenuation is additive)
+    for (size_t i = 0; i < ov.presets.size(); ++i)
+    {
+        if (oldLoud[i] > 1.0e8) continue;
+        auto* p = const_cast<Preset*> (find (ov.presets[i].bank, ov.presets[i].program));
+        if (! p) continue;
+        const double diffDb = loudnessDb (*p) - oldLoud[i];
+        const int addCb = (int) std::lround (std::clamp (diffDb, -30.0, 30.0) * 10.0 / 0.4);
+        p->hasGlobal = true;
+        p->global.set (G_InitialAttenuation, (p->global.isSet (G_InitialAttenuation) ? p->global.gen[G_InitialAttenuation] : 0) + addCb);
+    }
+    return taken;
 }
 } // namespace sc

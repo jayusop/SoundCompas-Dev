@@ -27,6 +27,7 @@ jobs:
           New-Item -ItemType Directory -Force $out | Out-Null
           Copy-Item -Recurse build-win/SoundCompas_artefacts/Release/VST3/SoundCompas.vst3 $out/
           Copy-Item build-win/SoundCompas_artefacts/Release/Standalone/SoundCompas.exe $out/
+          Copy-Item -Recurse Resources/SoundFonts $out/SoundFonts
           Copy-Item LICENSE, THIRD_PARTY_NOTICES.md, README.md $out/
       - name: Installer (Inno Setup)
         shell: pwsh

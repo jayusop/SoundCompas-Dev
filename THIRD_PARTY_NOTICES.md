@@ -9,8 +9,14 @@ It is built with the following third-party software:
 | Steinberg VST3 SDK (bundled with JUCE) | VST3 format | GPLv3 option (dual licensed) |
 | Apple Audio Unit SDK (bundled with JUCE) | AU format, macOS | Apache License 2.0 |
 
-No third-party sound data is included. The built-in GM bank is synthesised by original code at start-up.
-SoundFont banks that you load are covered by their own licences.
+| GeneralUser GS 2.0.3 (S. Christian Collins, schristiancollins.com) | default SoundFont bank, `Resources/SoundFonts/` | GeneralUser GS License v2.0 (free use, modification and redistribution; see `Resources/SoundFonts/GeneralUser-GS-LICENSE.txt`) |
+
+Optional, not included: Salamander Grand Piano V3 (Alexander Holm; SF2 edition by FreePats), CC-BY 3.0. When you
+place it in the overlay folder, credit "Salamander Grand Piano by Alexander Holm (CC-BY 3.0)" with work you
+distribute that uses it.
+
+GeneralUser GS is the only third-party sound data included. The fallback GM bank is synthesised by original
+code at start-up. Other SoundFont banks that you load are covered by their own licences.
 
 ## Trademarks
 

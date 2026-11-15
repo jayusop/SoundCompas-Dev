@@ -10,3 +10,6 @@ ThirdParty/JUCE/
 *.log
 xcuserdata/
 DerivedData/
+
+# the bundled default bank (GeneralUser GS, redistributable)
+!Resources/SoundFonts/*.sf2

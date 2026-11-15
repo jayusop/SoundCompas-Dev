@@ -65,6 +65,7 @@ void Synth::prepare (double sr, int maxBlockSize)
     eq.prepare ((float) sr);
     efx.prepare ((float) sr, kBlock);
     limiter.prepare ((float) sr);
+    resonance.prepare ((float) sr);
     applyEffectParams();
     masterGain.setNow (kOutputTrim * std::pow ((float) masterVolume / 127.0f, 2.0f));
     for (auto& v : voices) v.state = Voice::State::Off;
@@ -75,6 +76,19 @@ void Synth::setBank (const SoundBank* b)
     for (auto& v : voices) v.state = Voice::State::Off;
     sf = b;
     refreshTones();
+}
+
+const char* Synth::realismName (int level)
+{
+    static const char* n[] = { "OFF", "LIGHT", "NORMAL", "RICH" };
+    return n[std::clamp (level, 0, 3)];
+}
+
+namespace
+{
+inline float realismDepth (int level) { static const float d[] = { 0.0f, 0.5f, 1.0f, 1.5f }; return d[std::clamp (level, 0, 3)]; }
+/** Acoustic piano programs (they have dampers and a soundboard). */
+inline bool hasDamperResonance (const Part& p) { return ! p.isDrum() && p.program <= 3; }
 }
 
 void Synth::refreshTones() { for (auto& p : parts) applyTone (p); }
@@ -122,6 +136,7 @@ void Synth::systemReset (SystemMode m)
 void Synth::allSoundOff()
 {
     for (auto& v : voices) if (v.active()) v.kill ((float) sampleRate);
+    resonance.reset();
 }
 
 void Synth::applyEffectParams()
@@ -324,6 +339,28 @@ void Synth::noteOn (Part& p, int key, int vel)
             ns.portaTimeSec = portamentoSeconds (p.cc[5]);
         }
         p.lastNote = key;
+    }
+
+    // ---- realism: one draw per note (all layers of the note share it) ----
+    if (const float depth = realismDepth (realism); depth > 0.0f)
+    {
+        const int prog = p.program;
+        ns.seed = rng.next();
+        if (ns.drum)
+        {
+            ns.humanCents = rng.bipolar() * 6.0f * depth;   // a stick never hits the same spot twice
+            ns.humanDb = rng.bipolar() * 0.8f * depth;
+            ns.velTimbre = std::min (1.0f, depth);
+            ns.timbreRefHz = 220.0f;
+        }
+        else
+        {
+            const bool bowedOrBlown = (prog >= 40 && prog <= 54) || (prog >= 56 && prog <= 79) || prog == 109 || prog == 110 || prog == 111;
+            ns.humanCents = rng.bipolar() * (bowedOrBlown ? 3.0f : 1.2f) * depth;
+            ns.humanDb = rng.bipolar() * 0.5f * depth;
+            ns.driftCents = bowedOrBlown ? 1.8f * depth : 0.0f;
+            ns.velTimbre = prog >= 120 ? 0.0f : std::min (1.0f, depth);
+        }
     }
 
     SoundBank::Region regions[32];
@@ -564,6 +601,7 @@ void Synth::computeRT (const Part& p, PartRT& r) const
     r.cho = (float) p.cc[93] / 127.0f;
     r.dly = (float) p.cc[94] / 127.0f;
     r.soft = p.cc[67] >= 64;
+    r.resSend = realism > 0 && hasDamperResonance (p) ? 1.0f : 0.0f;
 }
 
 void Synth::render (float* L, float* R, int n)
@@ -588,8 +626,25 @@ void Synth::render (float* L, float* R, int n)
             }
         for (int i = 0; i < kNumParts; ++i) if (partActive[i]) computeRT (parts[i], rt[i]);
 
+        // ---- damper resonance inputs: pedal and held keys of the piano parts ----
+        float pedal = 0.0f;
+        bool anyPiano = false;
+        if (realism > 0)
+        {
+            std::memset (resKeys, 0, sizeof (resKeys));
+            for (int i = 0; i < kNumParts; ++i)
+                if (partActive[i] && hasDamperResonance (parts[i]))
+                {
+                    anyPiano = true;
+                    pedal = std::max (pedal, (float) parts[i].cc[64] / 127.0f);
+                    for (int k = 0; k < 128; ++k) resKeys[k] = resKeys[k] || parts[i].keyDown[k] != 0;
+                }
+        }
+        const bool runRes = realism > 0 && (anyPiano || ! resonance.isIdle());
+        if (runRes) std::memset (bRes, 0, sizeof (float) * (size_t) m);
+
         const Buses buses { bDryL, bDryR, bRevL, bRevR, bChoL, bChoR, bDlyL, bDlyR, anyEfx || ! efx.isThru() ? bEfxL : nullptr,
-                            anyEfx || ! efx.isThru() ? bEfxR : nullptr };
+                            anyEfx || ! efx.isThru() ? bEfxR : nullptr, runRes ? bRes : nullptr };
         for (auto& v : voices)
             if (v.active() && v.partIndex >= 0) v.render (m, buses, rt[v.partIndex]);
 
@@ -606,6 +661,12 @@ void Synth::render (float* L, float* R, int n)
                 bChoL[i] += bEfxL[i] * tc; bChoR[i] += bEfxR[i] * tc;
                 bDlyL[i] += bEfxL[i] * td; bDlyR[i] += bEfxR[i] * td;
             }
+        }
+
+        if (runRes)
+        {
+            static const float lv[] = { 0.0f, 0.6f, 1.0f, 1.5f };
+            resonance.process (bRes, bDryL, bDryR, m, pedal, resKeys, lv[realism]);
         }
 
         // ---- system effects: chorus -> (reverb, delay), delay -> reverb, reverb ----

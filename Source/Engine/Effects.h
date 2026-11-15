@@ -109,6 +109,30 @@ private:
     bool active = false;
 };
 
+/** Piano sympathetic / damper resonance: 88 tuned string loops (A0..C8, harmonic comb resonators with
+    frequency-dependent loss) excited by the piano parts. A string rings freely while the damper pedal is
+    down or while its key is held; otherwise its damper stops it within about 0.1 s. Mono in, stereo out
+    (low strings left, high strings right, player's perspective). Adds into outL / outR. */
+class DamperResonance
+{
+public:
+    static constexpr int kStrings = 88, kLowKey = 21;
+    void prepare (float sampleRate);
+    void reset();
+    /** pedal 0..1 (CC64 of the piano parts), keyHeld[128] = keys held on them, level = output gain. */
+    void process (const float* in, float* outL, float* outR, int n, float pedal, const bool* keyHeld, float level);
+    bool isIdle() const { return idle; }
+private:
+    struct String { int base = 0; int delayI = 1; float frac = 0, lgFree = 0, lgDamp = 0, g = 0, lp = 0, gl = 0.7f, gr = 0.7f; };
+    float sr = 48000.0f, damp = 0.55f;
+    int mask = 0, w = 0, quietBlocks = 0;
+    bool idle = true;
+    std::vector<float> lines;
+    String str[kStrings];
+    dsp::OnePoleLP inLp;
+    float hpX = 0, hpY = 0, hpA = 0.995f;
+};
+
 /** Transparent look-ahead peak limiter (protects the output when many parts play loudly). */
 class MasterLimiter
 {

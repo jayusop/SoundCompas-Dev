@@ -37,6 +37,7 @@ for %%A in (%ARCHES%) do (
   mkdir !OUT!
   xcopy /e /i /q /y "build-win-%%A\SoundCompas_artefacts\Release\VST3\SoundCompas.vst3" "!OUT!\SoundCompas.vst3" >nul
   copy /y "build-win-%%A\SoundCompas_artefacts\Release\Standalone\SoundCompas.exe" "!OUT!\" >nul
+  xcopy /e /i /q /y "Resources\SoundFonts" "!OUT!\SoundFonts" >nul
   copy /y LICENSE "!OUT!\" >nul
   copy /y THIRD_PARTY_NOTICES.md "!OUT!\" >nul
   copy /y README.md "!OUT!\" >nul

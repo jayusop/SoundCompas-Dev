@@ -114,7 +114,9 @@ std::vector<PageField> pageFields (Page page, const PanelSnapshot& s, const UiSt
                   { "MASTER VOL", num3 (s.masterVolume) },
                   { "MASTER KEY", signedText (s.masterKeyShift) },
                   { "MASTER TUNE", signedText ((int) std::lround (s.masterTune)) + "c" },
-                  { "BANK", u.bankName.toUpperCase().substring (0, 16) } };
+                  { "BANK", u.bankName.toUpperCase().substring (0, 16) },
+                  { "REALISM", sc::Synth::realismName (s.realism) },
+                  { "OVERLAY", u.overlay.toUpperCase().substring (0, 15) } };
             break;
         case Page::Play: case Page::kCount: default: break;
     }

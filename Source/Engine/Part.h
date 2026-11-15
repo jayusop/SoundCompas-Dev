@@ -153,6 +153,7 @@ struct PartRT
     float rev = 0, cho = 0, dly = 0;
     float vibDepthCents = 0;
     bool soft = false;
+    float resSend = 0;        // realism: piano parts feed the damper resonance
 };
 
 /** GS effect parameter blocks (raw 7-bit values as on the Sound Canvas) */

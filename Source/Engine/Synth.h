@@ -35,6 +35,13 @@ public:
     void setPolyphony (int numVoices) { polyphony = std::clamp (numVoices, 16, kMaxPolyphony); }
     int getPolyphony() const { return polyphony; }
 
+    /** Realism 0..3 (OFF / LIGHT / NORMAL / RICH): per-note humanizing, velocity brightness, intonation drift
+        and piano damper resonance on top of the SF2 / GS model. OFF renders exactly like a plain Sound Canvas
+        style engine. A device setting: GS / GM resets leave it alone. */
+    void setRealism (int level) { realism = std::clamp (level, 0, 3); }
+    int getRealism() const { return realism; }
+    static const char* realismName (int level);
+
     // ---- state (read by the processor for the display snapshot / state save) ----
     Part parts[kNumParts];
     DrumMap drumMaps[2];
@@ -78,6 +85,7 @@ private:
     const SoundBank* sf = nullptr;
     std::vector<Voice> voices;
     int polyphony = 256;
+    int realism = 2;
     uint64_t ageCounter = 0;
     uint64_t routing[kNumPorts][16] {};
     dsp::Rng rng;
@@ -87,6 +95,9 @@ private:
     GSDelay delay;
     GSEq eq;
     MasterLimiter limiter;
+    DamperResonance resonance;
+    float bRes[kBlock];
+    bool resKeys[128] {};
     dsp::Smoothed masterGain;
     int maxBlock = 512;
 
@@ -137,6 +148,6 @@ namespace msg
     /** SoundCompas internal command (manufacturer 0x7D): mute etc. */
     std::vector<uint8_t> internal (int cmd, int a, int b);
     std::vector<uint8_t> internalTone (int part, int msb, int lsb, int program);
-    enum InternalCmd { IC_Mute = 1, IC_Tone = 2, IC_Polyphony = 3, IC_InputPort = 4, IC_AllSoundOff = 5 };
+    enum InternalCmd { IC_Mute = 1, IC_Tone = 2, IC_Polyphony = 3, IC_InputPort = 4, IC_AllSoundOff = 5, IC_Realism = 6 };
 }
 } // namespace sc

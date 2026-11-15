@@ -27,7 +27,7 @@ struct PanelSnapshot
     sc::DelayParams delay;
     sc::EqParams eq;
     sc::EfxParams efx;
-    int voices, polyphony, inputPort;
+    int voices, polyphony, inputPort, realism;
     uint32_t portActivity[sc::kNumPorts];
     char displayText[33];
     bool showText;
@@ -97,6 +97,11 @@ public:
     juce::AudioParameterFloat* volume = nullptr;
 
     static juce::File userSoundFontFolder();
+    /** <SoundFont folder>/Overlays: banks whose presets replace the same slots of the loaded bank. */
+    static juce::File overlayFolder();
+    void setOverlays (bool on);                    // reloads the current bank
+    bool overlaysEnabled() const { return overlaysOn.load(); }
+    juce::String getOverlayName() const;           // "OFF", "NONE" or the overlay bank names
 
 private:
     sc::Synth synth;
@@ -105,6 +110,7 @@ private:
     juce::File bankFile;
     juce::String bankStatus;
     std::atomic<bool> bankLoading { false };
+    std::atomic<bool> overlaysOn { true };
     mutable juce::CriticalSection bankLock;
     std::unique_ptr<juce::Thread> loader;
     std::shared_ptr<const sc::SoundBank> loadedBank;  // finished by the loader thread (bankLock)

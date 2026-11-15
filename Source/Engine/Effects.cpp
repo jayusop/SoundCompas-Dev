@@ -433,4 +433,96 @@ void MasterLimiter::process (float* L, float* R, int n)
     }
     grDb = gainToDb (minGain);
 }
+// ===================================================================================================
+// Damper / sympathetic resonance
+// ===================================================================================================
+void DamperResonance::prepare (float rate)
+{
+    sr = rate;
+    const int maxDelay = (int) std::ceil (sr / 27.5f) + 8;
+    int size = 1;
+    while (size < maxDelay) size <<= 1;
+    mask = size - 1;
+    lines.assign ((size_t) size * kStrings, 0.0f);
+    damp = 1.0f - std::exp (-kTwoPi * 6000.0f / sr);        // loop loss: upper partials die faster
+    const float lpDelay = (1.0f - damp) / damp;              // one-pole phase delay at low frequencies
+    for (int k = 0; k < kStrings; ++k)
+    {
+        auto& s = str[k];
+        const float f = 440.0f * std::exp2 ((float) (kLowKey + k - 69) / 12.0f);
+        const float d = std::max (2.0f, sr / f - lpDelay);
+        s.base = k * size;
+        s.delayI = (int) d;
+        s.frac = d - (float) s.delayI;
+        const float t = (float) k / (float) (kStrings - 1);
+        const float t60Free = 6.0f * std::pow (0.9f / 6.0f, t); // bass strings ring for seconds, the top octave briefly
+        s.lgFree = -3.0f * 2.302585f / (f * t60Free);
+        s.lgDamp = -3.0f * 2.302585f / (f * 0.09f);
+        s.g = std::exp (s.lgDamp);
+        const float ang = (0.18f + 0.64f * t) * kPi * 0.5f;
+        s.gl = std::cos (ang); s.gr = std::sin (ang);
+    }
+    inLp.setHz (5000.0f, sr);
+    hpA = std::exp (-kTwoPi * 45.0f / sr);
+    reset();
+}
+
+void DamperResonance::reset()
+{
+    std::fill (lines.begin(), lines.end(), 0.0f);
+    for (auto& s : str) s.lp = 0.0f;
+    inLp.reset();
+    hpX = hpY = 0.0f;
+    w = 0; quietBlocks = 0;
+    idle = true;
+}
+
+void DamperResonance::process (const float* in, float* outL, float* outR, int n, float pedal, const bool* keyHeld, float level)
+{
+    if (lines.empty() || n <= 0) return;
+    float inPeak = 0.0f;
+    for (int i = 0; i < n; ++i) inPeak = std::max (inPeak, std::abs (in[i]));
+    if (idle && inPeak < 1.0e-7f) return;
+    idle = false;
+
+    // excitation: the part signal, band-limited (the soundboard couples little sub-bass and air)
+    float ex[64];
+    n = std::min (n, 64);
+    for (int i = 0; i < n; ++i)
+    {
+        hpY = hpA * (hpY + in[i] - hpX); hpX = in[i];
+        ex[i] = inLp.process (hpY) * 5.0e-4f;
+    }
+
+    // half pedalling: the dampers lift between about CC64 40 and 90
+    const float ped = clamp01 ((pedal - 0.3f) / 0.4f);
+    float outPeak = 0.0f;
+    for (int k = 0; k < kStrings; ++k)
+    {
+        auto& s = str[k];
+        const float free = std::max (ped, keyHeld[kLowKey + k] ? 1.0f : 0.0f);
+        s.g = std::exp (s.lgDamp + (s.lgFree - s.lgDamp) * free);
+        float* buf = lines.data() + s.base;
+        float lp = s.lp;
+        const float g = s.g, fr = s.frac, gl = s.gl * level, gr = s.gr * level;
+        int wi = w;
+        for (int i = 0; i < n; ++i)
+        {
+            const int r0 = (wi - s.delayI) & mask;
+            const float a = buf[r0], b = buf[(r0 - 1) & mask];
+            const float d = a + fr * (b - a);
+            lp += damp * (d - lp);
+            buf[wi] = ex[i] + g * lp;
+            outL[i] += d * gl; outR[i] += d * gr;
+            outPeak = std::max (outPeak, std::abs (d));
+            wi = (wi + 1) & mask;
+        }
+        s.lp = lp;
+    }
+    w = (w + n) & mask;
+
+    if (inPeak < 1.0e-7f && outPeak < 1.0e-6f) { if (++quietBlocks > 64) reset(); }
+    else quietBlocks = 0;
+}
+
 } // namespace sc

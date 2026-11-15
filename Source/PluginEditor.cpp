@@ -263,6 +263,7 @@ public:
 
         state.power = proc.isPowered();
         state.bankName = proc.getBankName();
+        state.overlay = proc.getOverlayName();
         state.bankStatus = proc.getBankStatus();
         state.smfName = proc.getMidiFileName();
         state.smfPlaying = proc.isMidiFilePlaying();
@@ -557,6 +558,8 @@ private:
                     case 4: return snap.masterVolume;
                     case 5: return snap.masterKeyShift;
                     case 6: return (int) std::lround (snap.masterTune);
+                    case 8: return snap.realism;
+                    case 9: return proc.overlaysEnabled() ? 1 : 0;
                     default: return 0;
                 }
             }
@@ -647,6 +650,11 @@ private:
                         break;
                     }
                     case 7: showBankMenu(); break;
+                    case 8: send (msg::internal (msg::IC_Realism, put (0, 3), 0)); break;
+                    case 9:
+                        proc.setOverlays (put (0, 1) != 0);
+                        flash (proc.overlaysEnabled() ? "OVERLAY ON" : "OVERLAY OFF");
+                        break;
                     default: break;
                 }
                 break;
@@ -697,6 +705,7 @@ private:
         m.addItem (2, "Use the built-in GM bank");
         m.addSeparator();
         m.addItem (3, "Show the SoundFont folder");
+        m.addItem (4, "Show the overlay folder (piano etc.)");
         m.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (bankBtn), [this] (int r)
         {
             if (r == 1)
@@ -712,6 +721,12 @@ private:
             else if (r == 3)
             {
                 auto dir = SoundCompasProcessor::userSoundFontFolder();
+                dir.createDirectory();
+                dir.startAsProcess();
+            }
+            else if (r == 4)
+            {
+                auto dir = SoundCompasProcessor::overlayFolder();
                 dir.createDirectory();
                 dir.startAsProcess();
             }

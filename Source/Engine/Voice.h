@@ -18,6 +18,7 @@ struct Buses
     float* choL; float* choR;
     float* dlyL; float* dlyR;
     float* efxL; float* efxR;
+    float* resIn;              // mono damper-resonance excitation (may be nullptr)
 };
 
 struct NoteStart
@@ -34,6 +35,14 @@ struct NoteStart
     bool ignoreNoteOff = false;
     float drumPitchSemis = 0.0f, drumLevel = 1.0f, drumPan = -1000.0f, drumRev = 1.0f, drumCho = 1.0f, drumDly = 1.0f;
     float portaFromSemis = 0.0f, portaTimeSec = 0.0f;
+    // realism (all zero = the plain SF2 / Sound Canvas behaviour). Drawn once per note, so the layers of
+    // one note stay coherent.
+    float humanCents = 0.0f;   // micro detune of this note
+    float humanDb = 0.0f;      // level variation of this note
+    float driftCents = 0.0f;   // depth of the slow intonation drift (sustained acoustic instruments)
+    float velTimbre = 0.0f;    // depth of the velocity -> brightness curve
+    float timbreRefHz = 0.0f;  // 0 = the note's own fundamental
+    uint32_t seed = 1;
 };
 
 class Voice
@@ -83,6 +92,12 @@ private:
     float portaSemis = 0, portaRate = 0;
     float baseGain = 1;              // for stealing decisions
     bool filterOn = false;
+
+    // ---- realism ----
+    dsp::Rng rng;
+    float driftDepth = 0, drift = 0, driftTarget = 0, driftTimer = 0;
+    float toneA = 1.0f, toneZ = 0.0f;  // velocity brightness (one-pole low-pass), toneA = 1: off
+    bool toneOn = false;
 
     // ---- modulators ----
     Modulator rtMods[SoundBank::kMaxRegionMods];

@@ -15,6 +15,19 @@ public:
     {
         juce::String err;
         auto b = SoundBank::loadSF2 (file, err);
+        // overlays (e.g. a dedicated piano bank) take over their bank / program slots
+        if (b && owner.overlaysOn.load())
+        {
+            auto files = SoundCompasProcessor::overlayFolder().findChildFiles (juce::File::findFiles, false, "*.sf2");
+            files.sort();
+            for (const auto& f : files)
+            {
+                if (threadShouldExit()) break;
+                juce::String e2;
+                if (auto ov = SoundBank::loadSF2 (f, e2); ov && b->addOverlay (*ov) > 0)
+                    b->overlayNames.back() = f.getFileNameWithoutExtension().toStdString();
+            }
+        }
         {
             const juce::ScopedLock sl (owner.bankLock);
             owner.loadedBank = std::move (b);
@@ -62,14 +75,30 @@ juce::File SoundCompasProcessor::userSoundFontFolder()
 void SoundCompasProcessor::autoLoadBank()
 {
     // 1) ~/Library/Application Support/SoundCompas/SoundFonts (Windows: %APPDATA%\SoundCompas\SoundFonts)
-    // 2) the RSE-VST / Tablarion SoundFont folder, so its GM bank is picked up automatically
+    // 2) the bank shipped inside the plug-in / app bundle (Contents/Resources/SoundFonts, or next to the .exe)
+    // 3) the RSE-VST / Tablarion SoundFont folder
+    // Within a folder, a GS-voiced bank (GeneralUser GS, a Sound Canvas style bank) wins over a plain GM one.
     juce::Array<juce::File> dirs { userSoundFontFolder() };
+    const auto exe = juce::File::getSpecialLocation (juce::File::currentExecutableFile);
+    dirs.add (exe.getParentDirectory().getSiblingFile ("Resources").getChildFile ("SoundFonts"));                       // macOS bundle
+    dirs.add (exe.getParentDirectory().getParentDirectory().getSiblingFile ("Resources").getChildFile ("SoundFonts")); // Windows .vst3
+    dirs.add (exe.getParentDirectory().getChildFile ("SoundFonts"));                                                   // Windows .exe
     dirs.add (userSoundFontFolder().getParentDirectory().getSiblingFile ("Tablarion").getChildFile ("SoundFonts"));
+    auto rank = [] (const juce::File& f)
+    {
+        const auto n = f.getFileName().toLowerCase();
+        if (n.contains ("generaluser")) return 0;
+        if (n.contains ("gs") || n.contains ("sc-88") || n.contains ("sc88")) return 1;
+        return 2;
+    };
     for (const auto& d : dirs)
     {
         auto files = d.findChildFiles (juce::File::findFiles, false, "*.sf2");
-        files.sort();
-        if (! files.isEmpty()) { loadBank (files.getFirst()); return; }
+        if (files.isEmpty()) continue;
+        std::sort (files.begin(), files.end(), [&] (const juce::File& a, const juce::File& b)
+                   { return rank (a) != rank (b) ? rank (a) < rank (b) : a.getFileName().compareNatural (b.getFileName()) < 0; });
+        loadBank (files.getFirst());
+        return;
     }
 }
 
@@ -128,6 +157,26 @@ std::shared_ptr<const SoundBank> SoundCompasProcessor::getBank() const
 {
     const juce::ScopedLock sl (bankLock);
     return bank;
+}
+
+juce::File SoundCompasProcessor::overlayFolder() { return userSoundFontFolder().getChildFile ("Overlays"); }
+
+juce::String SoundCompasProcessor::getOverlayName() const
+{
+    if (! overlaysOn.load()) return "OFF";
+    const juce::ScopedLock sl (bankLock);
+    if (! bank || bank->overlayNames.empty()) return "NONE";
+    juce::StringArray n;
+    for (const auto& s : bank->overlayNames) n.add (juce::String (s));
+    return n.joinIntoString ("+");
+}
+
+void SoundCompasProcessor::setOverlays (bool on)
+{
+    if (overlaysOn.exchange (on) == on) return;
+    juce::File f;
+    { const juce::ScopedLock sl (bankLock); f = bankFile; }
+    if (f.existsAsFile()) loadBank (f);
 }
 
 juce::String SoundCompasProcessor::getBankName() const
@@ -394,7 +443,7 @@ void SoundCompasProcessor::publishSnapshot()
     s.masterVolume = synth.masterVolume; s.masterKeyShift = synth.masterKeyShift; s.masterPan = synth.masterPan;
     s.masterTune = synth.masterTuneCents;
     s.reverb = synth.reverbP; s.chorus = synth.chorusP; s.delay = synth.delayP; s.eq = synth.eqP; s.efx = synth.efx.params();
-    s.voices = synth.activeVoices(); s.polyphony = synth.getPolyphony(); s.inputPort = synth.inputPort;
+    s.voices = synth.activeVoices(); s.polyphony = synth.getPolyphony(); s.inputPort = synth.inputPort; s.realism = synth.getRealism();
     for (int i = 0; i < kNumPorts; ++i) s.portActivity[i] = synth.portActivity[i];
     const uint64_t clk = synth.sampleClock;
     const uint64_t textHold = (uint64_t) (sr * 6.0), dotHold = (uint64_t) (sr * 12.0), evHold = (uint64_t) (sr * 1.6);
@@ -452,6 +501,8 @@ void SoundCompasProcessor::getStateInformation (juce::MemoryBlock& dest)
     x.setAttribute ("masterTune", synth.masterTuneCents);
     x.setAttribute ("inputPort", synth.inputPort);
     x.setAttribute ("polyphony", synth.getPolyphony());
+    x.setAttribute ("realism", synth.getRealism());
+    x.setAttribute ("overlays", overlaysOn.load());
     for (const auto& p : synth.parts)
     {
         auto* e = x.createNewChildElement ("Part");
@@ -498,6 +549,7 @@ void SoundCompasProcessor::setStateInformation (const void* data, int size)
         synth.masterTuneCents = (float) x->getDoubleAttribute ("masterTune", 0.0);
         synth.inputPort = juce::jlimit (0, kNumPorts - 1, x->getIntAttribute ("inputPort", 0));
         synth.setPolyphony (x->getIntAttribute ("polyphony", 256));
+        synth.setRealism (x->getIntAttribute ("realism", 2));
         for (auto* e : x->getChildWithTagNameIterator ("Part"))
         {
             const int i = e->getIntAttribute ("i", -1);
@@ -540,7 +592,9 @@ void SoundCompasProcessor::setStateInformation (const void* data, int size)
     const juce::File f (x->getStringAttribute ("bank"));
     juce::File current;
     { const juce::ScopedLock sl (bankLock); current = bankFile; }
-    if (f != current)
+    const bool ov = x->getBoolAttribute ("overlays", true);
+    const bool ovChanged = overlaysOn.exchange (ov) != ov;
+    if (f != current || (ovChanged && f.existsAsFile()))
     {
         if (f == juce::File()) loadBank ({});
         else if (f.existsAsFile()) loadBank (f);

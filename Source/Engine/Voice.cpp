@@ -123,12 +123,13 @@ void Voice::start (const NoteStart& ns)
     auto gv = [&] (int gen) { return (float) g[gen] + staticAdd[gen]; };
 
     const float rootKey = (float) (g[G_OverridingRootKey] >= 0 ? g[G_OverridingRootKey] : s.root);
-    baseCents = gv (G_ScaleTuning) * ((float) key - rootKey) + gv (G_CoarseTune) * 100.0f + gv (G_FineTune) + (float) s.correction;
+    baseCents = gv (G_ScaleTuning) * ((float) key - rootKey) + gv (G_CoarseTune) * 100.0f + gv (G_FineTune) + (float) s.correction
+              + ns.humanCents;
     fcBaseCents = gv (G_InitialFilterFc);
     qBaseCb = gv (G_InitialFilterQ);
     // EMU-style 0.4 dB scaling of the attenuation generator (what the bank authors hear on EMU / RSE / FluidSynth);
     // modulator attenuation (velocity) is in true centibels.
-    attenBaseCb = 0.4f * (float) g[G_InitialAttenuation] + staticAdd[G_InitialAttenuation];
+    attenBaseCb = 0.4f * (float) g[G_InitialAttenuation] + staticAdd[G_InitialAttenuation] - ns.humanDb * 10.0f;
     panBase = gv (G_Pan);
     revGen = gv (G_ReverbEffectsSend);
     choGen = gv (G_ChorusEffectsSend);
@@ -184,6 +185,35 @@ void Voice::start (const NoteStart& ns)
     for (int i = 0; i < numRtMods; ++i) if (rtMods[i].dest == G_InitialFilterFc || rtMods[i].dest == G_InitialFilterQ) filterOn = true;
     svf.reset();
     filterComp = 1.0f;
+
+    // ---- realism: slow intonation drift, velocity -> brightness ----
+    rng.s = ns.seed | 1u;
+    driftDepth = (loopMode != 0 && ! drum) ? ns.driftCents : 0.0f;
+    drift = driftTarget = driftDepth * rng.bipolar();
+    driftTimer = 0.0f;
+    toneOn = false; toneA = 1.0f; toneZ = 0.0f;
+    if (ns.velTimbre > 0.0f)
+    {
+        // Acoustic instruments get darker when played softly. Banks that voice this themselves (their own
+        // filter or a velocity -> cutoff modulator) are left alone.
+        bool bankHandles = r.velLayered || (((r.setMask >> G_InitialFilterFc) & 1u) && fcBaseCents < 13490.0f);
+        for (int i = 0; i < r.numMods; ++i)
+            if (r.mods[i].dest == G_InitialFilterFc && ((r.mods[i].src & 0xFF) == 2 || (r.mods[i].amtSrc & 0xFF) == 2)
+                && ! (r.mods[i].src == 0x0102 && r.mods[i].amount == -2400))
+                bankHandles = true;
+        if (! bankHandles)
+        {
+            const float f0 = ns.timbreRefHz > 0.0f ? ns.timbreRefHz : 8.176f * std::exp2 ((float) key / 12.0f);
+            const float vn = std::pow ((float) vel / 127.0f, 0.8f);
+            const float oct = 9.5f - 8.0f * (1.0f - vn) * ns.velTimbre;
+            const float fc = f0 * std::exp2 (oct);
+            if (fc < 0.4f * outRate)
+            {
+                toneA = 1.0f - std::exp (-dsp::kTwoPi * std::max (fc, 120.0f) / outRate);
+                toneOn = true;
+            }
+        }
+    }
     firstBlock = true;
     baseGain = dsp::dbToGain (-attenBaseCb / 10.0f);
     state = State::On;
@@ -412,6 +442,14 @@ void Voice::render (int n, const Buses& b, const PartRT& rt)
         portaSemis = std::abs (portaSemis) <= step ? 0.0f : portaSemis - (portaSemis > 0 ? step : -step);
     }
 
+    // ---- realism: intonation drift (smoothed random walk, a new target every 0.2 .. 0.6 s) ----
+    if (driftDepth > 0.0f)
+    {
+        driftTimer -= dt;
+        if (driftTimer <= 0.0f) { driftTarget = driftDepth * rng.bipolar(); driftTimer = 0.2f + 0.4f * rng.unipolar(); }
+        drift += (driftTarget - drift) * std::min (1.0f, dt * 3.0f);
+    }
+
     // ---- pitch ----
     float pafPitch = 0.0f, pafTvf = 0.0f, pafAmp = 0.0f;
     if (part && part->polyPressure[key & 127] != 0)
@@ -423,7 +461,7 @@ void Voice::render (int n, const Buses& b, const PartRT& rt)
     const float vibDepth = std::max (0.0f, vibToPitch + rtAdd[G_VibLfoToPitch] + rt.lfoPitchCents + rt.vibDepthCents);
     float cents = baseCents + rtAdd[G_CoarseTune] * 100.0f + rtAdd[G_FineTune] + rt.pitchCents + drumPitchCents
                 + pafPitch + portaSemis * 100.0f + modEnv * (modEnvToPitch + rtAdd[G_ModEnvToPitch])
-                + vib * vibDepth + mod * (modToPitch + rtAdd[G_ModLfoToPitch]);
+                + vib * vibDepth + mod * (modToPitch + rtAdd[G_ModLfoToPitch]) + drift;
     const double incTarget = std::exp2 ((double) cents / 1200.0) * rateRatio;
     const double incStart = firstBlock ? incTarget : inc;
     inc = incTarget;
@@ -474,6 +512,9 @@ void Voice::render (int n, const Buses& b, const PartRT& rt)
     if (d24) renderSamples (d24, buf, n, incStart, incTarget);
     else renderSamples (d16, buf, n, incStart, incTarget);
 
+    if (toneOn)
+        for (int i = 0; i < n; ++i) { toneZ += toneA * (buf[i] - toneZ); buf[i] = toneZ; }
+
     // ---- filter, gain ramp, fade ----
     const float inv = 1.0f / (float) n;
     const float dg = (gainTarget - gain0) * inv;
@@ -505,6 +546,12 @@ void Voice::render (int n, const Buses& b, const PartRT& rt)
         float s = s0, l = panL0, r = panR0;
         for (int i = 0; i < n; ++i) { s += ds; l += dL; r += dR; L[i] += buf[i] * l * s; R[i] += buf[i] * r * s; }
     };
+    if (b.resIn && rt.resSend > 0.0f)
+    {
+        float l = panL0 + panR0;
+        const float dl = (dL + dR);
+        for (int i = 0; i < n; ++i) { l += dl; b.resIn[i] += buf[i] * l * (0.7071f * rt.resSend); }
+    }
     if (! toEfx)
     {
         send (b.revL, b.revR, rev0, revT);

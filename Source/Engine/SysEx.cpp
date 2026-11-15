@@ -124,6 +124,7 @@ void Synth::internalCommand (const uint8_t* d, int n)
         case msg::IC_Polyphony: setPolyphony ((a << 7) | b); break;
         case msg::IC_InputPort: inputPort = std::clamp (a, 0, kNumPorts - 1); break;
         case msg::IC_AllSoundOff: allSoundOff(); break;
+        case msg::IC_Realism: setRealism (a); break;
         default: break;
     }
 }
